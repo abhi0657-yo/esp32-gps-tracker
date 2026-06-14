@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html>
+<head>
+    <title>Live ESP32 GPS Tracker</title>
+    <meta charset="utf-8" />
+    <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
+    <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    <style>
+        #map { height: 100vh; width: 100%; margin: 0; padding: 0; }
+        body { margin: 0; padding: 0; }
+    </style>
+</head>
+<body>
+
+    <div id="map"></div>
+
+    <script>
+        // --- CONFIGURATION ---
+        const channelID = "2568375";
+        // If your channel is public, you don't need a Read API Key. If private, paste it below:
+        const readAPIKey = ""; 
+        
+        // Initialize the map centered globally
+        const map = L.map('map').setView([0, 0], 2);
+        
+        // Load free OpenStreetMap map tiles
+        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© OpenStreetMap contributors'
+        }).addTo(map);
+
+        let marker = null;
+        let polyline = L.polyline([], {color: 'blue'}).addTo(map);
+
+        async function updateMap() {
+            try {
+                // Fetch the latest 20 feeds to draw a path trail
+                let url = `https://api.thingspeak.com/channels/${channelID}/feeds.json?results=20`;
+                if(readAPIKey) url += `&api_key=${readAPIKey}`;
+
+                const response = await fetch(url);
+                const data = await response.json();
+                const feeds = data.feeds;
+
+                if (feeds.length === 0) return;
+
+                const pathCoords = [];
+
+                feeds.forEach(feed => {
+                    const lat = parseFloat(feed.field1);
+                    const lon = parseFloat(feed.field2);
+                    if (!isNaN(lat) && !isNaN(lon)) {
+                        pathCoords.push([lat, lon]);
+                    }
+                });
+
+                if (pathCoords.length > 0) {
+                    const latestCoord = pathCoords[pathCoords.length - 1];
+
+                    // Update or create the live location marker pin
+                    if (marker === null) {
+                        marker = L.marker(latestCoord).addTo(map);
+                        map.setView(latestCoord, 16); // Zoom into the target location initially
+                    } else {
+                        marker.setLatLng(latestCoord);
+                    }
+
+                    // Redraw the path history line showing where the tracker traveled
+                    polyline.setLatLngs(pathCoords);
+                }
+            } catch (error) {
+                console.error("Error fetching data from ThingSpeak:", error);
+            }
+        }
+
+        // Fetch data instantly on load, then automatically refresh every 15 seconds
+        updateMap();
+        setInterval(updateMap, 15000);
+    </script>
+</body>
+</html>
