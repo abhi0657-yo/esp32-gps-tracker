@@ -4,49 +4,96 @@
     <title>Live ESP32 GPS Tracker</title>
     <meta charset="utf-8" />
     <meta name="viewport" content="width=device-width, initial-scale=1.0">
+    
     <link rel="stylesheet" href="https://unpkg.com/leaflet@1.9.4/dist/leaflet.css" />
     <script src="https://unpkg.com/leaflet@1.9.4/dist/leaflet.js"></script>
+    
     <style>
-        #map { height: 100vh; width: 100%; margin: 0; padding: 0; }
-        body { margin: 0; padding: 0; }
+        body, html { margin: 0; padding: 0; height: 100%; width: 100%; font-family: 'Segoe UI', Tahoma, Geneva, Verdana, sans-serif; }
+        #map { height: 100vh; width: 100%; }
+        
+        /* Floating Telemetry Dashboard UI */
+        .telemetry-dashboard {
+            position: absolute;
+            top: 20px;
+            left: 70px;
+            background: rgba(255, 255, 255, 0.92);
+            padding: 15px;
+            border-radius: 10px;
+            box-shadow: 0 4px 15px rgba(0,0,0,0.2);
+            z-index: 1000;
+            min-width: 180px;
+            border: 1px solid rgba(0,0,0,0.1);
+            backdrop-filter: blur(5px);
+        }
+        .telemetry-dashboard h3 { margin: 0 0 10px 0; font-size: 14px; color: #333; text-transform: uppercase; letter-spacing: 1px; border-bottom: 2px solid #3498db; padding-bottom: 5px; }
+        .stat-row { display: flex; justify-content: space-between; margin: 8px 0; font-size: 13px; font-weight: 600; color: #555; }
+        .stat-value { color: #2c3e50; font-weight: 700; }
+        .speed-highlight { color: #e74c3c; font-size: 16px; }
     </style>
 </head>
 <body>
+
+    <div class="telemetry-dashboard">
+        <h3>Tracker Status</h3>
+        <div class="stat-row">📡 Sats Locked: <span id="stat-sats" class="stat-value">0</span></div>
+        <div class="stat-row">🚗 Speed: <span id="stat-speed" class="stat-value speed-highlight">0.0 km/h</span></div>
+        <div class="stat-row">⛰️ Altitude: <span id="stat-alt" class="stat-value">0.0 m</span></div>
+        <div class="stat-row">⏱️ Fix Age: <span id="stat-age" class="stat-value">0 ms</span></div>
+    </div>
 
     <div id="map"></div>
 
     <script>
         // --- CONFIGURATION ---
         const channelID = "2568375";
-        // If your channel is public, you don't need a Read API Key. If private, paste it below:
-        const readAPIKey = ""; 
-        
-        // Initialize the map centered globally
-        const map = L.map('map').setView([0, 0], 2);
-        
-        // Load free OpenStreetMap map tiles
-        L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
-            maxZoom: 19,
-            attribution: '© OpenStreetMap contributors'
-        }).addTo(map);
+        const readAPIKey = ""; // Leave blank if your channel is public
 
+        // --- MAP LAYER SETUP ---
+        // 1. Standard Vector Street Map (OpenStreetMap)
+        const streetTiles = L.tileLayer('https://{s}.tile.openstreetmap.org/{z}/{x}/{y}.png', {
+            maxZoom: 19,
+            attribution: '© OpenStreetMap'
+        });
+
+        // 2. High-Resolution Satellite Map (Esri World Imagery)
+        const satelliteTiles = L.tileLayer('https://server.arcgisonline.com/ArcGIS/rest/services/World_Imagery/MapServer/tile/{z}/{y}/{x}', {
+            maxZoom: 19,
+            attribution: 'Tiles &copy; Esri &mdash; Source: Esri, i-cubed, USDA, USGS, AEX, GeoEye, Getmapping, Aerogrid, IGN, IGP, UPR-EGP, and the GIS User Community'
+        });
+
+        // Initialize the map default structure with Street view active
+        const map = L.map('map', {
+            center: [0, 0],
+            zoom: 2,
+            layers: [streetTiles] 
+        });
+
+        // Add the Layer Control Selector Widget to top right corner
+        const baseMaps = {
+            "🗺️ Street Map": streetTiles,
+            "🛰️ Satellite Map": satelliteTiles
+        };
+        L.control.layers(baseMaps, null, { position: 'topright' }).addTo(map);
+
+        // --- TRACKER LOGIC ---
         let marker = null;
-        let polyline = L.polyline([], {color: 'blue'}).addTo(map);
+        let polyline = L.polyline([], { color: '#3498db', weight: 4, opacity: 0.8 }).addTo(map);
 
         async function updateMap() {
             try {
-                // Fetch the latest 20 feeds to draw a path trail
-                let url = `https://api.thingspeak.com/channels/${channelID}/feeds.json?results=20`;
+                let url = `https://api.thingspeak.com/channels/${channelID}/feeds.json?results=30`;
                 if(readAPIKey) url += `&api_key=${readAPIKey}`;
 
                 const response = await fetch(url);
                 const data = await response.json();
                 const feeds = data.feeds;
 
-                if (feeds.length === 0) return;
+                if (!feeds || feeds.length === 0) return;
 
                 const pathCoords = [];
 
+                // Parse trace route array history
                 feeds.forEach(feed => {
                     const lat = parseFloat(feed.field1);
                     const lon = parseFloat(feed.field2);
@@ -57,24 +104,54 @@
 
                 if (pathCoords.length > 0) {
                     const latestCoord = pathCoords[pathCoords.length - 1];
+                    const latestFeed = feeds[feeds.length - 1];
 
-                    // Update or create the live location marker pin
-                    if (marker === null) {
-                        marker = L.marker(latestCoord).addTo(map);
-                        map.setView(latestCoord, 16); // Zoom into the target location initially
-                    } else {
-                        marker.setLatLng(latestCoord);
+                    // Extract Telemetry Data matching the ESP32 firmware definitions
+                    const sats = latestFeed.field3 || "0";
+                    const speed = parseFloat(latestFeed.field4 || 0).toFixed(1);
+                    const hdop = parseFloat(latestFeed.field5 || 0).toFixed(2);
+                    const altitude = parseFloat(latestFeed.field6 || 0).toFixed(1);
+
+                    // Update HUD panel readouts dynamically
+                    document.getElementById('stat-sats').innerText = sats;
+                    document.getElementById('stat-speed').innerText = `${speed} km/h`;
+                    document.getElementById('stat-alt').innerText = `${altitude} m`;
+                    
+                    // Display relative calculation time gap
+                    if (latestFeed.created_at) {
+                        const fixTime = new Date(latestFeed.created_at);
+                        const ageMs = Math.abs(new Date() - fixTime);
+                        document.getElementById('stat-age').innerText = ageMs > 60000 ? `${(ageMs/60000).toFixed(1)} min ago` : `${(ageMs/1000).toFixed(0)}s ago`;
                     }
 
-                    // Redraw the path history line showing where the tracker traveled
+                    // Interactive Tooltip Text Configuration
+                    const popupContent = `
+                        <div style="font-family:sans-serif; font-size:12px; line-height:1.5;">
+                            <strong style="color:#2980b9;">Quectel L89-HB Tracker</strong><br>
+                            <b>📍 Position:</b> ${latestCoord[0].toFixed(5)}, ${latestCoord[1].toFixed(5)}<br>
+                            <b>📡 Satellites:</b> ${sats}<br>
+                            <b>🚗 Speed:</b> ${speed} km/h<br>
+                            <b>📉 HDOP Accuracy:</b> ${hdop}
+                        </div>
+                    `;
+
+                    // Handle Pin updates smoothly across map refreshes
+                    if (marker === null) {
+                        marker = L.marker(latestCoord).addTo(map).bindPopup(popupContent);
+                        map.setView(latestCoord, 16); // Lock screen camera zoom step on initialization
+                    } else {
+                        marker.setLatLng(latestCoord).setPopupContent(popupContent);
+                    }
+
+                    // Redraw tracking trail line properties
                     polyline.setLatLngs(pathCoords);
                 }
             } catch (error) {
-                console.error("Error fetching data from ThingSpeak:", error);
+                console.error("Data pipeline connection drop error:", error);
             }
         }
 
-        // Fetch data instantly on load, then automatically refresh every 15 seconds
+        // Fetch updates immediately on application startup, then auto-sync every 15 seconds
         updateMap();
         setInterval(updateMap, 15000);
     </script>
